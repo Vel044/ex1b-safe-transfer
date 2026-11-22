@@ -23,3 +23,13 @@ formal/tools/*.jar
 formal/states/
 formal/*_TTrace_*
 tmp/pdfs/protocol-verification/
+
+# Generated slide previews and video render intermediates
+/tmp/protocol-ppt/*.png
+/tmp/protocol-ppt/render/
+/video/.edit-work/
+/video/.edit-work-v2/
+/video/.edit-work-v3/
+/video/.title-fix/*.png
+/video/.title-fix/*.jpg
+/video/.title-fix/*.log
