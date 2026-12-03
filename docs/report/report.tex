@@ -1,0 +1,257 @@
+\documentclass[UTF8,a4paper,zihao=-4,fontset=fandol]{ctexart}
+\usepackage[left=20mm,right=20mm,top=19mm,bottom=19mm]{geometry}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage{fontspec,graphicx,xcolor,tabularx,booktabs,array,caption,fancyhdr,hyperref}
+\IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{\setmainfont{TeX Gyre Termes}}
+\IfFontExistsTF{Arial}{\setsansfont{Arial}}{}
+\IfFontExistsTF{Menlo}{\setmonofont{Menlo}[Scale=MatchLowercase]}{}
+\IfFontExistsTF{Songti SC}{\setCJKmainfont{Songti SC}[BoldFont=Songti SC Bold]}{}
+\IfFontExistsTF{PingFang SC Medium}{\setCJKsansfont{PingFang SC Medium}[BoldFont=PingFang SC Semibold]}{}
+\definecolor{muted}{HTML}{48525D}
+\definecolor{rulegray}{HTML}{B9C1C9}
+\definecolor{links}{HTML}{164E76}
+\hypersetup{colorlinks,linkcolor=links,urlcolor=links,pdftitle={SFT1 安全文件传输软件设计与实现},pdfauthor={俞乐楠}}
+\urlstyle{same}
+\linespread{1.12}
+\setlength{\emergencystretch}{2em}
+\ctexset{section={format=\sffamily\bfseries\zihao{3}\raggedright,
+ name={,},number=\arabic{section},aftername=\hspace{0.8em},afterindent=true,beforeskip=15pt,afterskip=7pt},
+ subsection={format=\sffamily\bfseries\zihao{-4}\raggedright,numbering=false,afterindent=true,beforeskip=8pt,afterskip=4pt}}
+\captionsetup{font=small,labelfont=bf,justification=centering,labelsep=quad,skip=5pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\small\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\graphicspath{{figures/}}
+\newcommand{\reportfigure}[3]{%
+ \par\smallskip\noindent\begin{minipage}{\linewidth}\centering
+ \includegraphics[width=\linewidth,height=#2,keepaspectratio]{#1}
+ \captionof{figure}{#3}
+ \end{minipage}\par\smallskip}
+\begin{document}
+\setlength{\parindent}{2\ccwd}
+\setlength{\parskip}{6pt plus 1pt minus 1pt}
+\raggedbottom
+\clubpenalty=10000
+\widowpenalty=10000
+
+\noindent{\sffamily\bfseries\zihao{2} SFT1 安全文件传输软件设计与实现}\par\vspace{4pt}
+\noindent\small 软件与系统安全实验 1B  ·  俞乐楠\par\vspace{8pt}\normalsize
+\section{编译与部署}
+SFT1 Transfer 由 Swift 编写的 macOS 客户端和 Python 文件服务端组成。两端通过自定义的 SFT1 协议传输文件。客户端左侧显示本地文件，右侧显示服务器文件，下方的传输队列显示各任务的进度。
+
+客户端工程位于 macos 目录。SafeTransferApp 负责文件列表、连接窗口和传输队列，SafeTransferCore 负责报文编解码、TLS 连接和文件传输。服务端代码位于 server/ex1b 目录。protocol.py 定义报文格式，server.py 处理会话和传输请求，storage.py 限制文件访问范围，database.py 保存账户信息和续传位置。
+
+本机部署时，先运行 \path{scripts/container_up.sh}，用 Docker 启动服务端，再运行 \path{scripts/build_macos.sh} 编译客户端。打开客户端后，将服务器地址设为 localhost、端口设为 8443，选择实验 CA 证书和客户端证书，即可建立双向 TLS 连接。
+
+\reportfigure{video-98.jpg}{263pt}{客户端文件列表和传输队列（视频 01:38）}
+\subsection{代码仓库}
+\noindent\url{https://github.com/Vel044/ex1b-safe-transfer}\par
+提交包的源码目录附有安装和使用说明。\path{docs/protocol.md} 列出了协议字段和消息顺序，\path{formal/results} 保存了模型检查日志。
+
+\section{协议分层与报文边界}
+\ctexset{subsection={numbering=true}}
+
+\noindent\begin{minipage}[t]{0.48\linewidth}\vspace{0pt}
+\subsection{协议分层}
+\centering\includegraphics[width=\linewidth,height=149pt,keepaspectratio]{09-1-协议分层.pdf}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}\vspace{0pt}
+\subsection{报头}
+\centering\includegraphics[width=\linewidth,height=149pt,keepaspectratio]{09-1-20字节报头.pdf}
+\end{minipage}\par
+SFT1 在 TLS 连接上收发消息。每条消息从 20 字节的固定报头开始，后面依次跟着 $m$ 字节的 JSON 元数据和 $n$ 字节的二进制载荷。接收端读满 $20+m+n$ 字节，就到了下一条消息的起点。
+
+\noindent\begin{minipage}{\linewidth}\captionof{table}{SFT1 报头字段（多字节整数按大端序编码）}
+\noindent\begingroup\small\renewcommand{\arraystretch}{1.12}%
+\begin{tabularx}{\linewidth}{@{}r r l >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{偏移（B）} & \textbf{长度（B）} & \textbf{字段} & \textbf{含义} \\ \midrule
+0 & 4 & magic & 固定为 ASCII 字符 SFT1。\\
+4 & 1 & version & 协议版本，当前为 1。\\
+5 & 1 & kind & 消息类型，如 DATA、ACK 或 LIST。\\
+6 & 2 & flags & 保留位，当前必须为 0。\\
+8 & 4 & request & 请求编号，响应沿用同一编号。\\
+12 & 4 & metadata\_length & JSON 编码后的字节数 $m$，最多 64 KiB。\\
+16 & 4 & payload\_length & 二进制载荷的字节数 $n$，可为 0，最多 64 KiB。\\
+\bottomrule\end{tabularx}\endgroup\end{minipage}\par
+\subsection{服务接入与报文处理}
+服务端持续接入新连接。每个会话单独读报头、检查长度，再分派消息。报头无效就关闭当前连接，普通业务错误则带上原请求编号返回 ERROR。
+\reportfigure{09-2-服务端处理流程.pdf}{196pt}{服务端接入连接和处理报文}
+
+\section{会话建立与管理消息}
+\noindent\begin{minipage}[t]{0.48\linewidth}\vspace{0pt}
+\subsection{会话建立}
+\centering\includegraphics[width=\linewidth]{10-1-会话初始化.pdf}\par\raggedright
+双向 TLS 握手成功后，客户端发 HELLO。服务端用证书指纹找到账户，回 WELCOME，告诉客户端权限、配额和带宽限制。以后每 15 秒发一次 PING，服务端用 PONG 返回最新账户配置。
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}\vspace{0pt}
+\subsection{断联与意外断开}
+\centering\includegraphics[width=\linewidth]{10-1-主动断开连接.pdf}\par\raggedright
+点击“断开”后，客户端停止心跳和自动重连，关闭 TLS 和底层 TCP 连接，保留任务进度。意外断网后，未传完的任务进入等待状态。客户端先等 1 秒重连，失败后依次等 2、4、8、16、30 秒。此后每次失败都再等 30 秒，重试次数没有上限。网络一直不恢复，任务就一直等。已经保存的进度留在检查点，重连后可从那里续传。
+\end{minipage}\par
+\subsection{目录和任务操作的消息顺序}
+\par\noindent\begingroup\small\renewcommand{\arraystretch}{1.38}%
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.160\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{操作} & \textbf{请求 \ensuremath{\to} 处理 \ensuremath{\to} 响应} \\ \midrule
+浏览与建目录 & LIST \ensuremath{\to} 检查目录范围 \ensuremath{\to} LIST\_RESULT。MKDIR \ensuremath{\to} 检查写权限与路径 \ensuremath{\to} OK。 \\
+复制与删除 & COPY \ensuremath{\to} 校验权限、源路径和目标 \ensuremath{\to} OK。DELETE \ensuremath{\to} 检查权限、路径和占用 \ensuremath{\to} OK。 \\
+暂停与恢复 & PAUSE \ensuremath{\to} 保存进度 \ensuremath{\to} OK。RESUME \ensuremath{\to} 核对任务身份和检查点 \ensuremath{\to} READY。已完成任务返回 RESULT。 \\
+取消与心跳 & CANCEL \ensuremath{\to} 清理临时状态和活动名额 \ensuremath{\to} OK。PING \ensuremath{\to} 刷新会话状态 \ensuremath{\to} PONG。 \\
+错误响应 & 业务请求 \ensuremath{\to} 检查失败 \ensuremath{\to} ERROR，响应沿用原请求编号。 \\
+\bottomrule\end{tabularx}\endgroup\par\smallskip
+\ctexset{subsection={numbering=false}}
+\section{上传与下载}
+上传先发 PUT\_INIT，服务端检查目标路径、权限和配额，再回 READY。每收到一个 DATA 块，就先写盘，再保存检查点，最后回 ACK。客户端发 FINISH 后，服务端核对总长度和 SHA-256，通过以后才提交正式文件。
+
+\reportfigure{10-2-上传时序.pdf}{225pt}{上传时序与分块确认（PPT 第 4 页）}
+下载先发 GET\_INIT，再用 READ 按偏移逐块取数据。每块落盘并记下检查点后，客户端才发 ACK。全部收完后，客户端校验完整文件，服务端复核源文件，确认完成后客户端提交本地文件。
+
+\reportfigure{10-3-下载时序.pdf}{225pt}{下载时序与完成确认（PPT 第 5 页）}
+目录传输沿用同一套机制。客户端先建立目录，再给目录下的文件分别排任务。
+
+\section{文件完整性与断点续传}
+先把整个目录下载到本地，再从中选一个文件，分别计算服务器上原文件和本地副本的 SHA-256。终端里两次算出的哈希值相同。
+
+\reportfigure{video-108.jpg}{223pt}{终端对比源文件和下载文件的 SHA-256（视频 01:48）}
+再用一个大文件看断点续传。传到一半时暂停任务，断开连接。重新连上后继续原任务，进度从上次保存的位置往后走，直到传完。
+
+\par\smallskip\noindent\begin{minipage}{\linewidth}\centering
+\includegraphics[width=0.49\linewidth]{11-2-持久化检查点.pdf}\hfill
+\includegraphics[width=0.49\linewidth]{11-2-恢复上传与下载.pdf}
+\captionof{figure}{先保存检查点再确认，恢复前核对文件身份}
+\end{minipage}\par\smallskip
+上传时，续传从服务器保存的检查点开始。下载时，客户端带上本地保存的偏移和已有前缀的哈希。继续传之前先核对源文件和已有数据，避免把前后两份内容接到一起。
+
+\section{证书签发与双向认证}
+\reportfigure{12-1-CA签发时序.pdf}{235pt}{实验 CA 为服务器和客户端签发证书}
+连接之前，服务器和客户端各自生成密钥对，私钥留在本地。图 7 中，双方交给实验 CA 的是证书签名请求（CSR），里面带有公钥和申请的身份。CA 用自己的私钥签发证书，在服务器证书里写明可用的主机名，在客户端证书里注明它用于客户端认证。
+
+\reportfigure{12-2-双向验证时序.pdf}{235pt}{TLS 双向认证与账户查询}
+图 8 从建立连接开始。TLS 握手时，双方都要出示证书，并证明自己持有对应的私钥。双方检查对方证书的签发链、有效期和用途，客户端还要核对服务器的主机名。握手成功后，客户端发送 HELLO。服务端用客户端证书的指纹查到账户，再通过 WELCOME 返回该账户的读写权限、带宽限制和配额。
+
+\section{证书拒绝与读写权限}
+先选正确的 CA 和客户端证书，连接成功后，客户端能看到会话信息。只换掉客户端信任的 CA，连接就会失败。换回正确的 CA，再选一张错误的客户端证书，这次是服务端拒绝连接。
+
+\reportfigure{video-181.jpg}{225pt}{错误证书实验和四组对照（视频 03:01）}
+Alice 有读写权限。换到 Bob 的证书之后，界面显示只读。Bob 可以下载已有文件，上传时会收到权限错误。服务端在处理请求时检查账户权限，并把目录访问限制在对应账户根目录内。
+
+\reportfigure{video-232.jpg}{225pt}{Bob 只读账户的操作结果（视频 03:52）}
+\section{并发传输与账户隔离}
+同一条连接上同时跑两个上传和两个下载。上传 A 和下载 C 都从第 0 字节开始，服务端先按 id 找到任务，再按 offset 核对文件位置。A 还在等 ACK 时，客户端就可以请求 C 的下一块数据。响应回来后，客户端用 request 找到对应的请求。
+
+\reportfigure{11-1-多任务共享连接.pdf}{215pt}{同一条连接上的四个并发文件任务}
+\reportfigure{video-317.jpg}{225pt}{Bob 下载进度 25\%，Alice 上传进度 26\%（视频 05:17）}
+再打开两个客户端，分别用 Bob 和 Alice 的账户连到同一台服务器。先在 Bob 的窗口开始下载，再切到 Alice 的窗口开始上传。图中 Bob 下载到 25\%，同时 Alice 上传到 26\%，两个窗口的状态栏分别显示各自的账户。
+
+集成测试还检查了两个账户能看到哪些文件。两条 Alice 连接和一条 Bob 连接同时上传。上传结束后，Bob 的文件列表里只有自己的文件，Alice 也不能读取 Bob 的目录。\path{tests/test_transfer.py} 中这项测试复跑通过。
+
+\section{按账户限速与服务端防护}
+先让 Bob 在不限速时下载一个文件，再到服务端把 Bob 的限速设为 256 KiB/s，重新下载同一个文件。对比两次的客户端画面，第二次的下载速度明显下降。服务端按账户分配令牌桶，Bob 名下所有连接的上传和下载共用这份带宽。
+
+\par\noindent
+\begin{minipage}[t]{0.483\linewidth}\centering
+\includegraphics[width=\linewidth]{video-276.jpg}
+\captionof{figure}{Bob 不限速时下载（视频 04:36）}
+\end{minipage}%
+\hfill%
+\begin{minipage}[t]{0.483\linewidth}\centering
+\includegraphics[width=\linewidth]{video-295.jpg}
+\captionof{figure}{Bob 设为 256 KiB/s 后下载（视频 04:55）}
+\end{minipage}%
+\par\smallskip
+\subsection{服务端怎样限制请求}
+\par\noindent\begingroup\small\renewcommand{\arraystretch}{1.38}%
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.173\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{风险} & \textbf{实现中的检查} \\ \midrule
+中间人 & TLS 双向验证证书和对应私钥，客户端检查目标主机身份。 \\
+越权访问 & 用证书指纹确定账户，按请求检查读写权限，文件操作从账户根目录出发并限制路径。 \\
+SQL 注入 & 账户和任务查询用参数绑定，路径或用户输入作为值传入 SQLite。 \\
+资源耗尽 & 限制全局、单 IP 和单账户连接数，限制报文大小、未完成请求数和等待时间。网络入口的容量和过滤由部署环境负责。 \\
+\bottomrule\end{tabularx}\endgroup\par\smallskip
+客户端画面记录了账户权限和两次下载速度。服务端的限速值按字节每秒填写，0 表示不限速，262144 B/s 就是 256 KiB/s。
+
+\section{SFT1 文件传输正确性的形式化验证}
+\ctexset{subsection={numbering=true}}
+两个文件同时传，途中又断了一次连接，最后标记为“完成”的文件还能和各自的源文件对上吗？要回答这个问题，就需要对 SFT1 文件传输协议进行形式化验证。验证分三步。先把“传对了”写成可检查的条件，再用 TLA+ 这门形式化描述语言，把发请求、收数据、写盘和重连写成状态变化规则。最后用模型检查器 TLC 读取这些规则，在给定的文件数、块数和断线次数范围内，从初始状态探索所有可达状态。若某一步把文件写错，TLC 会给出从初始状态走到这一步的路径。
+
+\subsection{文件传输的正确性要求}
+假设同时下载 A 和 B。A 的源文件只有两块，依次是 $[A_0,A_1]$，B 的是 $[B_0,B_1]$。两份文件长度相同，单看进度都可能显示“已收到一块”。要判断这一块传得对不对，还要看它属于哪个文件、排在什么位置。表中前三项检查每一步有没有出错，最后一项检查任务最终能否传完。\href{https://cs.famaf.unc.edu.ar/~dargenio/sites/default/files/pdf/papers/paper-212.pdf}{[1]}
+
+\noindent\begin{minipage}{\linewidth}
+\captionof{table}{双文件传输的正确性要求}
+\small\renewcommand{\arraystretch}{1.28}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.14\linewidth}>{\raggedright\arraybackslash}p{0.34\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{检查项} & \textbf{通过条件} & \textbf{双文件下载示例} \\ \midrule
+传输中的内容 & 临时文件始终是本任务源文件从头开始的连续几块。&
+B 只允许为空、$[B_0]$ 或 $[B_0,B_1]$。以 $B_1$ 开头是漏块，写成 $[B_0,B_0]$ 是重复，出现 $A_0$ 是串块。\\ \addlinespace
+断线后的进度 & 已确认块数 $\leq$ 检查点块数 $\leq$ 已写盘块数。&
+$B_0$ 已写盘、检查点仍为 0 时，断线后可以从头重传。若第一块已经确认，恢复时就必须能找回 $B_0$。\\ \addlinespace
+完成时的文件 & 标记完成时，正式文件与该任务源文件的长度、顺序和内容完全一致。&
+A 完成时必须得到 $[A_0,A_1]$，B 完成时必须得到 $[B_0,B_1]$。\\ \addlinespace
+最终能否完成 & 源文件不变，连接最多中断一次，持续可执行的重连和传输步骤最终都会执行。&
+在这些条件下，A 和 B 都必须传完。即使已有数据全对，只要 B 一直等下去，这一项就不通过。\\
+\bottomrule
+\end{tabularx}
+\end{minipage}\par
+
+\subsection{把一次下载写成 TLA+ 模型}
+这段代码用 TLA+ 描述协议，来自模型 \path{formal/SFT1Transfer.tla}。动作 \texttt{Deliver(r,t)} 描述客户端接收一条响应时，哪些条件允许它更新任务的临时文件。$r$ 表示收到的响应，$t$ 表示正在考虑把这条响应交给哪个任务。第一行按正常配置化简，只有做错误分配的对照实验时才打开 \texttt{WrongReply}。
+
+{\small\setlength{\topsep}{2pt}\setlength{\partopsep}{0pt}\begin{verbatim}
+pending[t] # 0 /\ pending[t] = r.request
+r.offset = pos[t] /\ r.offset = Len(disk[t])
+disk' = [disk EXCEPT ![t] = Append(@, r.payload)]
+\end{verbatim}}
+\textbf{这条响应交给谁？} A 用请求 1 读第 0 块，B 用请求 2 也读第 0 块。假设服务端先回了 B 的数据，响应里的请求编号是 2，偏移是 0，内容是 $B_0$。第一行的 \verb|# 0| 表示任务手里有一个待回复的请求，\verb|/\| 表示还要满足右边的编号检查。A 正等请求 1，编号对不上，模型不允许把这条响应交给 A。B 正等请求 2，编号相同，可以继续检查位置。
+
+\textbf{这块数据写到哪里？} 第二行要求三个数相等：回包的偏移、B 正要接收的位置、B 的临时文件已经写入的块数。这里按块计数，B 刚开始下载，三个数都是 0。第三行里的 \texttt{disk'} 表示写入后的状态，\texttt{@} 表示 B 原来的内容。把 $B_0$ 追加进去，B 就从空文件变成 $[B_0]$，A 仍然为空。此时 B 只写完了第一块，还没保存检查点，也没发确认。
+
+\subsection{让 TLC 检查每一种执行顺序}
+TLC 从 A、B 的临时文件都为空的状态出发，分别探索 A 先请求、B 先请求，以及 A 等待回复时 B 也发出请求的情况。图中是 A 先发、B 先收到数据的一种顺序。
+
+\par\noindent\begin{minipage}{\linewidth}\centering
+\begin{tikzpicture}[x=1cm,y=.86cm,>=Stealth,font=\small,
+actor/.style={draw=links,fill=links!6,rounded corners=2pt,minimum width=32mm,minimum height=7mm,font=\sffamily\small},
+msg/.style={->,line width=.65pt,color=links},
+lab/.style={midway,above=1pt,fill=white,inner sep=1.5pt,font=\small}]
+\foreach \x/\name in {0/客户端任务 A,5.3/客户端任务 B,11.2/服务端}{
+\node[actor] at (\x,0){\name};
+\draw[rulegray,dashed] (\x,-.38)--(\x,-4.75);}
+\draw[msg] (0,-1) -- node[lab]{请求 1：READ(A, 0)} (11.2,-1);
+\draw[msg] (5.3,-1.88) -- node[lab]{请求 2：READ(B, 0)} (11.2,-1.88);
+\draw[msg,dashed] (11.2,-2.76) -- node[lab]{响应 2：DATA(0, $B_0$)} (5.3,-2.76);
+\node[anchor=north,fill=white,inner sep=2pt] at (5.3,-2.84){B 写入 $B_0$};
+\draw[msg,dashed] (11.2,-3.92) -- node[lab]{响应 1：DATA(0, $A_0$)} (0,-3.92);
+\node[anchor=north,fill=white,inner sep=2pt] at (0,-4.00){A 写入 $A_0$};
+\end{tikzpicture}
+\captionof{figure}{两个下载任务请求相同偏移，客户端按请求编号分配响应}
+\end{minipage}\par
+
+走到“B 已写入第一块”时，下一步可以保存检查点，也可以断线。TLC 会沿两条路径继续检查。如果先断线，检查点还是 0，重连后就从第 0 块重新下载。每到一个状态，TLC 都检查文件内容和确认进度；对于“最终能传完”，还要查有没有一条满足调度条件、却让任务永远等下去的路径。
+
+正常配置保留 SFT1 的处理规则。两组对照各改动一条规则，再看 TLC 能否找到违反要求的执行顺序。
+
+\noindent\begin{minipage}{\linewidth}
+\captionof{table}{正常配置与对照配置的 TLC 检查结果}
+\small\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.28\linewidth}>{\raggedright\arraybackslash}p{0.13\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{模型配置} & \textbf{结果} & \textbf{检查记录} \\ \midrule
+正常：双上传、双下载、一上传一下载 & 均通过 & 每种配置遍历 608 个不同的可达状态。文件内容、确认进度和完成时的文件均符合要求，两个任务最终都能传完。\\ \addlinespace
+对照一：下载时跳过请求编号匹配 & 不通过 & A 和 B 都请求第 0 块。B 接走了发给 A 的响应，把 $A_0$ 写进自己的临时文件，违反了内容要求。\\ \addlinespace
+对照二：上传时允许提前发送 ACK & 不通过 & 服务端写盘 1 块就发了确认，此时检查点仍是 0。已确认块数超过检查点块数，违反了进度要求。\\
+\bottomrule
+\end{tabularx}
+\end{minipage}\par
+
+\textbf{验证结论。} 在两个任务、每个文件两块、连接最多中断一次的模型中，按 SFT1 规则传输时，所有执行顺序都满足内容和进度要求。在源文件不变、持续可执行的步骤最终得到调度的条件下，两个任务也都会完成。模型假设 TLS 通道可信，并用文件内容相等表示完整哈希校验通过。
+
+\begingroup
+\noindent{\small [1] D’Argenio 等，\textit{The Bounded Retransmission Protocol Must Be on Time!}，1997。}\par
+\endgroup
+\end{document}
